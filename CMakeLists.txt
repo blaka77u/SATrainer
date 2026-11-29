@@ -12,3 +12,6 @@ target_include_directories(SATrainer PRIVATE ${IMGUI} ${IMGUI}/backends aml aml/
 target_compile_definitions(SATrainer PRIVATE IMGUI_IMPL_OPENGL_ES3)
 target_compile_options(SATrainer PRIVATE -O2 -fvisibility=hidden -w)
 target_link_libraries(SATrainer log EGL GLESv3)
+
+file(GLOB AML_SRC ${CMAKE_SOURCE_DIR}/aml/mod/*.cpp)
+target_sources(SATrainer PRIVATE ${AML_SRC})
