@@ -7,6 +7,7 @@
 
 #include <mod/amlmod.h>
 #include <mod/logger.h>
+#include <mod/config.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <cmath>
