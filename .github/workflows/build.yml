@@ -1,0 +1,24 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch ImGui and AML
+        run: |
+          git clone --depth 1 --branch v1.90.9 https://github.com/ocornut/imgui.git imgui
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libSATrainer
+          path: build/libSATrainer.so
