@@ -93,7 +93,7 @@ static void Skin(int id) { if (void* p = FindPlayerPed(-1)) { RequestModel(id, 2
 
 // [TODO] Missions: set the story-progress globals in CTheScripts::ScriptSpace.
 // Indices differ per build, so they must be taken from the main.scm of 2.11.311.
-static void PassAllMissions() { LOGW("PassAllMissions: global var table not filled in"); }
+static void PassAllMissions() {  }
 
 static bool Wanted(void* ped) {
     if (!ped || F(ped, OFF_HEALTH) <= 0.f) return false;
