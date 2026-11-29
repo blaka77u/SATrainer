@@ -305,6 +305,6 @@ ON_MOD_LOAD() {
     SYM(pMinutes, "_ZN6CClock20ms_nGameClockMinutesE");
     SYM(pForcedWeather, "_ZN8CWeather17ForcedWeatherTypeE");
     aml->HookPLT((void*)eglSwapBuffers, (void*)hkSwap, (void**)&aeglSwap);
-    void* t = aml->GetSym((void*)hGTASA, "_Z14AND_TouchEventiiiii");
+    void* t = (void*)aml->GetSym((void*)hGTASA, "_Z14AND_TouchEventiiiii");
     if (t) aml->Hook(t, (void*)hkTouch, (void**)&aTouch);
 }
