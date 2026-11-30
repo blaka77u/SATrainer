@@ -28,6 +28,7 @@ static std::vector<std::string> g_lines;
 static void Log(const char* fmt, ...) {
     char b[256]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
     __android_log_print(ANDROID_LOG_INFO, "SATrainer", "%s", b);
+    if (FILE* f = fopen("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/satrainer.log", "a")) { fprintf(f, "%s\n", b); fclose(f); }
     pthread_mutex_lock(&g_lm); g_lines.push_back(b);
     if (g_lines.size() > 90) g_lines.erase(g_lines.begin());
     pthread_mutex_unlock(&g_lm);
@@ -44,6 +45,18 @@ static bool Readable(const void* p, size_t n) {
 }
 
 // ------------------------------------------------------------------ libGame.so symbol table
+static size_t GnuHashCount(uintptr_t gh) {
+    const uint32_t* h = (const uint32_t*)gh;
+    uint32_t nb = h[0], symoff = h[1], bloomsz = h[2];
+    const uint64_t* bloom = (const uint64_t*)(h + 4);
+    const uint32_t* buckets = (const uint32_t*)(bloom + bloomsz);
+    const uint32_t* chain = buckets + nb;
+    uint32_t last = 0;
+    for (uint32_t i = 0; i < nb; i++) if (buckets[i] > last) last = buckets[i];
+    if (last < symoff) return symoff;
+    while (!(chain[last - symoff] & 1)) last++;
+    return last + 1;
+}
 struct Lib { uintptr_t base = 0, end = 0; const Elf64_Sym* sym = nullptr; const char* str = nullptr; size_t strsz = 0, n = 0; };
 static Lib L;
 
@@ -57,7 +70,7 @@ static int PhdrCb(struct dl_phdr_info* info, size_t, void*) {
         else if (ph.p_type == PT_DYNAMIC) dyn = (const Elf64_Dyn*)(info->dlpi_addr + ph.p_vaddr);
     }
     if (!dyn) return 0;
-    uintptr_t hash = 0, symtab = 0, strtab = 0;
+    uintptr_t hash = 0, gnuhash = 0, symtab = 0, strtab = 0;
     auto fix = [&](uintptr_t v) { return v < t.base ? t.base + v : v; };
     for (; dyn->d_tag != DT_NULL; dyn++) {
         switch (dyn->d_tag) {
@@ -65,11 +78,13 @@ static int PhdrCb(struct dl_phdr_info* info, size_t, void*) {
             case DT_STRTAB: strtab = fix(dyn->d_un.d_ptr); break;
             case DT_STRSZ:  t.strsz = dyn->d_un.d_val; break;
             case DT_HASH:   hash = fix(dyn->d_un.d_ptr); break;
+            case DT_GNU_HASH: gnuhash = fix(dyn->d_un.d_ptr); break;
         }
     }
     if (!symtab || !strtab || !t.strsz) return 0;
     t.sym = (const Elf64_Sym*)symtab; t.str = (const char*)strtab;
     if (hash && Readable((void*)hash, 8)) t.n = ((uint32_t*)hash)[1];
+    else if (gnuhash && Readable((void*)gnuhash, 16)) t.n = GnuHashCount(gnuhash);
     else if (strtab > symtab) t.n = (strtab - symtab) / sizeof(Elf64_Sym);
     if (t.n > 300000) t.n = 300000;
     L = t; return 1;
@@ -80,7 +95,9 @@ static void* FindSym(const char* a, const char* b = nullptr, const char* ex = nu
     const Elf64_Sym* best = nullptr; size_t bl = (size_t)1 << 30;
     for (size_t i = 1; i < L.n; i++) {
         const Elf64_Sym& s = L.sym[i];
-        if (!s.st_value || s.st_name >= L.strsz) continue;
+        if (!s.st_value || s.st_shndx == SHN_UNDEF || s.st_name == 0 || s.st_name >= L.strsz) continue;
+        int ty = ELF64_ST_TYPE(s.st_info); if (ty != STT_FUNC && ty != STT_OBJECT) continue;
+        if (L.str[s.st_name - 1] != 0) continue;   // must start at the beginning of a string
         const char* nm = L.str + s.st_name;
         if (!strstr(nm, a)) continue;
         if (b && !strstr(nm, b)) continue;
@@ -91,9 +108,11 @@ static void* FindSym(const char* a, const char* b = nullptr, const char* ex = nu
     if (size) *size = best->st_size;
     return (void*)(L.base + best->st_value);
 }
-static void* R(const char* a, const char* b = nullptr, const char* ex = nullptr, size_t* size = nullptr) {
+static void* R(const char* a, const char* b = nullptr, const char* ex = nullptr, size_t* size = nullptr, bool fn = true) {
     void* p = FindSym(a, b, ex, size);
-    Log("%s %s", p ? "ok  " : "MISS", b ? b : a);
+    uintptr_t v = (uintptr_t)p;
+    if (p && (v < L.base || v >= L.end || (fn && (v & 3)))) { Log("BAD  %s -> %lx", b ? b : a, (unsigned long)v); p = nullptr; }
+    else Log("%s %s", p ? "ok  " : "MISS", b ? b : a);
     return p;
 }
 
@@ -515,11 +534,11 @@ static void* InitThread(void*) {
     *(void**)&GetPedByRef = R("CPools", "GetPed", "Ref");
     *(void**)&CheatMoney = R("CCheat", "MoneyArmourHealthCheat");
     *(void**)&CheatHealth = R("CCheat", "HealthCheat");
-    ppPool = (void**)R("CPools", "ms_pPedPool");
-    pPlayers = (uint8_t*)R("CWorld", "Players");
-    pHours = (uint8_t*)R("CClock", "ms_nGameClockHours");
-    pMinutes = (uint8_t*)R("CClock", "ms_nGameClockMinutes");
-    pWeather = (int16_t*)R("CWeather", "ForcedWeatherType");
+    ppPool = (void**)R("CPools", "ms_pPedPool", nullptr, nullptr, false);
+    pPlayers = (uint8_t*)R("CWorld", "Players", nullptr, nullptr, false);
+    pHours = (uint8_t*)R("CClock", "ms_nGameClockHours", nullptr, nullptr, false);
+    pMinutes = (uint8_t*)R("CClock", "ms_nGameClockMinutes", nullptr, nullptr, false);
+    pWeather = (int16_t*)R("CWeather", "ForcedWeatherType", nullptr, nullptr, false);
     size_t padSize = 0;
     *(void**)&GetPad = R("CPad", "GetPad", nullptr, &padSize);
     void* touch = R("AND_TouchEvent");
