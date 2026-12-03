@@ -168,7 +168,7 @@ static void* Player() {
 
 // ------------------------------------------------------------------ state
 static bool g_ready = false, g_cal = false, g_imgui = false;
-static bool menuOpen = false, mapOpen = false;
+static bool menuOpen = true, mapOpen = false;
 static bool god = false, esp = false, aim = false, aimAuto = false, freezeT = false;
 static int aimMode = 0, frozenH = 12;
 static bool g_fireHeld = false, g_firing = false;
@@ -177,10 +177,12 @@ static int g_moneyIn = 0, g_moneyOff = -1;
 static std::vector<int> g_mc;
 static int g_touchCount = 0, g_lastT[5] = {0};
 static int g_codeDown = 0, g_codeUp = 1, g_codeMove = 2;
-static volatile int g_tx = 0, g_ty = 0;
-static volatile bool g_tdown = false, g_latch = false, g_swallow = false;
+static volatile float g_tx = 0, g_ty = 0;
+static volatile bool g_swallow = false;
+static double g_lastEvt = -10; static float g_lastF[4] = {0};
+static bool g_selDebug = true;
 static float g_rect[8][4]; static int g_nr = 0;
-static void (*orig_touch)(int, int, int, int, int);
+static void (*orig_touch)(int, int, int, int, int, float, float, float, float);
 static EGLBoolean (*orig_swap)(EGLDisplay, EGLSurface);
 
 static bool InUi(int x, int y) {
@@ -431,9 +433,9 @@ static void DrawMenu() {
             ImGui::RadioButton("Threat", &aimMode, 2);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Debug")) {
+        if (ImGui::BeginTabItem("Debug", nullptr, g_selDebug ? ImGuiTabItemFlags_SetSelected : 0)) {
             ImGui::Text("touch #%d: %d %d %d %d %d", g_touchCount, g_lastT[0], g_lastT[1], g_lastT[2], g_lastT[3], g_lastT[4]);
-            ImGui::InputInt("down code", &g_codeDown); ImGui::InputInt("up code", &g_codeUp); ImGui::InputInt("move code", &g_codeMove);
+            ImGui::Text("floats: %.1f %.1f %.1f %.1f", g_lastF[0], g_lastF[1], g_lastF[2], g_lastF[3]);
             ImGui::Separator();
             ImGui::InputInt("money on HUD", &g_moneyIn);
             if (Btn("Scan money")) ScanMoney();
@@ -448,6 +450,7 @@ static void DrawMenu() {
         }
         ImGui::EndTabBar();
     }
+    g_selDebug = false;
     TrackRect(); ImGui::End();
 }
 
@@ -466,8 +469,8 @@ static void Frame(EGLDisplay d, EGLSurface s) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)w, (float)h);
     double n = Now(); io.DeltaTime = (float)fmax(n - last, 1e-4); last = n;
-    io.AddMousePosEvent((float)g_tx, (float)g_ty);
-    io.AddMouseButtonEvent(0, g_tdown || g_latch); g_latch = false;
+    io.AddMousePosEvent(g_tx, g_ty);
+    io.AddMouseButtonEvent(0, (n - g_lastEvt) < 0.15);
     ImGui_ImplOpenGL3_NewFrame(); ImGui::NewFrame();
     g_nr = 0;
 
@@ -495,15 +498,19 @@ static void Frame(EGLDisplay d, EGLSurface s) {
 
 static EGLBoolean hk_swap(EGLDisplay d, EGLSurface s) { Frame(d, s); return orig_swap(d, s); }
 
-static void hk_touch(int a, int b, int c, int d, int e) {
-    g_lastT[0] = a; g_lastT[1] = b; g_lastT[2] = c; g_lastT[3] = d; g_lastT[4] = e; g_touchCount++;
+static void hk_touch(int a, int b, int c, int d, int e, float f0, float f1, float f2, float f3) {
+    g_lastT[0] = a; g_lastT[1] = b; g_lastT[2] = c; g_lastT[3] = d; g_lastT[4] = e;
+    g_lastF[0] = f0; g_lastF[1] = f1; g_lastF[2] = f2; g_lastF[3] = f3; g_touchCount++;
+    if (g_touchCount <= 60) Log("touch %d %d %d %d %d | %.1f %.1f %.1f %.1f", a, b, c, d, e, f0, f1, f2, f3);
     if (g_imgui) {
-        if (a == g_codeDown) { g_tx = c; g_ty = d; g_tdown = true; g_latch = true; g_swallow = InUi(c, d); }
-        else if (a == g_codeMove) { g_tx = c; g_ty = d; }
-        else if (a == g_codeUp) { g_tdown = false; bool sw = g_swallow; g_swallow = false; if (sw) return; }
+        float x = (float)c, y = (float)d;                       // int coordinates
+        if (fabsf(f0) > 1.f || fabsf(f1) > 1.f) { x = f0; y = f1; } // or float coordinates
+        double now = Now();
+        if (now - g_lastEvt > 0.25) g_swallow = InUi((int)x, (int)y);   // new touch burst
+        g_lastEvt = now; g_tx = x; g_ty = y;
         if (g_swallow) return;
     }
-    orig_touch(a, b, c, d, e);
+    orig_touch(a, b, c, d, e, f0, f1, f2, f3);
 }
 
 // ------------------------------------------------------------------ startup
@@ -541,13 +548,15 @@ static void* InitThread(void*) {
     pWeather = (int16_t*)R("CWeather", "ForcedWeatherType", nullptr, nullptr, false);
     size_t padSize = 0;
     *(void**)&GetPad = R("CPad", "GetPad", nullptr, &padSize);
-    void* touch = R("AND_TouchEvent");
+    size_t touchSize = 0;
+    void* touch = R("AND_TouchEvent", nullptr, nullptr, &touchSize);
     g_ready = true;
 
     void* egl = dlopen("libEGL.so", RTLD_NOW);
     void* swap = egl ? dlsym(egl, "eglSwapBuffers") : nullptr;
     Hook(swap, (void*)hk_swap, (void**)&orig_swap, "eglSwapBuffers");
-    Hook(touch, (void*)hk_touch, (void**)&orig_touch, "AND_TouchEvent");
+    if (touch && touchSize >= 20) Hook(touch, (void*)hk_touch, (void**)&orig_touch, "AND_TouchEvent");
+    else Log("AND_TouchEvent hook skipped (size %d)", (int)touchSize);
     if (GetPad && padSize >= 20) Hook((void*)GetPad, (void*)hk_GetPad, (void**)&orig_GetPad, "CPad::GetPad");
     else Log("GetPad hook skipped (size %d): auto-fire disabled", (int)padSize);
     return nullptr;
